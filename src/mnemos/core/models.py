@@ -28,18 +28,20 @@ class MemoryNode(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
     parent_hash: Optional[str] = None
     hmac_signature: Optional[str] = None
+    hash_version: int = Field(default=1, ge=1, le=2)
 
     @property
     def content_hash(self) -> str:
-        payload = json.dumps(
-            {
-                "id": self.id,
-                "content": self.content,
-                "created_at": round(self.created_at, 4),
-                "parent_hash": self.parent_hash,
-            },
-            sort_keys=True,
-        ).encode("utf-8")
+        payload_dict: Dict[str, Any] = {
+            "id": self.id,
+            "content": self.content,
+            "created_at": round(self.created_at, 4),
+            "parent_hash": self.parent_hash,
+        }
+        if self.hash_version == 2:
+            payload_dict["tier"] = self.tier.value
+            payload_dict["importance"] = round(self.importance, 4)
+        payload = json.dumps(payload_dict, sort_keys=True).encode("utf-8")
         return hashlib.sha256(payload).hexdigest()
 
     def retention_score(
