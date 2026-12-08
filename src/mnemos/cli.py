@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -110,10 +111,10 @@ async def run_benchmark() -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Mnemos 1.5 Memory Studio")
+    parser = argparse.ArgumentParser(description="Mnemos 3.0 Memory Studio")
     parser.add_argument(
         "command",
-        choices=["demo", "audit", "benchmark", "studio", "remember", "recall", "list"],
+        choices=["demo", "audit", "benchmark", "studio", "remember", "recall", "list", "backup"],
         nargs="?",
         default="demo",
         help="Comando a ser executado (demo | audit | benchmark)",
@@ -124,6 +125,7 @@ def main() -> None:
     parser.add_argument("--importance", type=float, default=0.6)
     parser.add_argument("--top", type=int, default=5)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--output", help="Novo arquivo SQLite para backup")
     args = parser.parse_args()
     if args.command == "demo":
         asyncio.run(run_demo())
@@ -138,7 +140,8 @@ def main() -> None:
     else:
         db = Path(args.db).expanduser()
         db.parent.mkdir(parents=True, exist_ok=True)
-        engine = MnemosEngineV2(db_path=db)
+        engine = MnemosEngineV2(db_path=db, secret_key=os.environ.get(
+            "MNEMOS_SECRET_KEY", "mnemos-v2-sovereign-secret"))
         if args.command == "remember":
             if not args.text:
                 parser.error("remember exige --text")
@@ -154,6 +157,12 @@ def main() -> None:
         elif args.command == "list":
             print(json.dumps([{"id": n.id, "content": n.content, "tier": n.tier.value}
                 for n in engine._nodes.values()], ensure_ascii=False, indent=2))
+        elif args.command == "backup":
+            if not args.output:
+                parser.error("backup exige --output")
+            if not engine.ledger.verify_integrity(engine._nodes):
+                parser.error("integridade comprometida; execute auditoria antes do backup")
+            print(engine.store.backup_to(args.output))
 
 
 if __name__ == "__main__":

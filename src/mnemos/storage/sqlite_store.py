@@ -51,9 +51,17 @@ class SQLiteMemoryStore:
                 )
                 """
             )
+            conn.execute(
+                """CREATE TABLE IF NOT EXISTS ledger_entries (
+                    position INTEGER PRIMARY KEY,
+                    content_hash TEXT NOT NULL UNIQUE,
+                    snapshot_json TEXT NOT NULL
+                )"""
+            )
 
     def save_snapshot(
-        self, nodes: Dict[str, MemoryNode], edges: List[SemanticEdge]
+        self, nodes: Dict[str, MemoryNode], edges: List[SemanticEdge],
+        ledger_entries: list[tuple[str, MemoryNode]] | None = None,
     ) -> None:
         with self._get_conn() as conn:
             conn.execute("DELETE FROM memory_nodes")
@@ -101,6 +109,33 @@ class SQLiteMemoryStore:
                         edge.updated_at,
                     ),
                 )
+            if ledger_entries is not None:
+                for position, (content_hash, node) in enumerate(ledger_entries):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO ledger_entries (position, content_hash, snapshot_json) VALUES (?, ?, ?)",
+                        (position, content_hash, node.model_dump_json()),
+                    )
+
+    def load_ledger_entries(self) -> list[tuple[str, MemoryNode]]:
+        with self._get_conn() as conn:
+            rows = conn.execute(
+                "SELECT content_hash, snapshot_json FROM ledger_entries ORDER BY position"
+            ).fetchall()
+        return [(content_hash, MemoryNode.model_validate_json(payload))
+                for content_hash, payload in rows]
+
+    def backup_to(self, target: str | Path) -> Path:
+        destination = Path(target).expanduser().resolve()
+        if destination.exists() or destination == Path(self.db_path).resolve():
+            raise FileExistsError("Backup destination must be a new file")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with self._get_conn() as source, sqlite3.connect(destination) as backup:
+                source.backup(backup)
+        except Exception:
+            destination.unlink(missing_ok=True)
+            raise
+        return destination
 
     def load_nodes(self) -> Dict[str, MemoryNode]:
         nodes: Dict[str, MemoryNode] = {}

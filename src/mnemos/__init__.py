@@ -3,7 +3,7 @@ from mnemos.core.ledger import MerkleMemoryLedger
 from mnemos.core.models import ConflictRecord, MemoryNode, MemoryTier, SemanticEdge
 from mnemos.security.sanitizer import CognitiveSanitizer, MemoryPoisoningError
 
-__version__ = "1.5.0"
+__version__ = "3.0.0"
 __all__ = [
     "MnemosEngineV2",
     "MemoryNode",

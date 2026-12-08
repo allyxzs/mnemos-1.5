@@ -53,7 +53,12 @@ class MerkleMemoryLedger:
             expected_parent = h
         return True
 
+    def entries(self) -> list[tuple[str, MemoryNode]]:
+        return [(h, self._snapshots[h].model_copy(deep=True)) for h in self._chain]
+
     def heal_live_state(self, live_nodes: Dict[str, MemoryNode]) -> Tuple[int, List[str]]:
+        if not self.verify_integrity():
+            return 0, []
         healed_count = 0
         healed_ids: List[str] = []
 

@@ -1,6 +1,7 @@
 """Local-first HTTP studio for inspecting and using Mnemos memory."""
 import asyncio
 import json
+import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -22,6 +23,7 @@ def snapshot(engine):
         "tiers": {tier: sum(n.tier.value == tier for n in nodes)
                   for tier in ("L1_WORKING", "L2_EPISODIC", "L3_SEMANTIC")},
         "edges": sum(map(len, engine.graph.adj.values())),
+        "signed_entries": len(engine.ledger._chain),
         "root": engine.ledger.compute_state_root(),
         "integrity": engine.ledger.verify_integrity(engine._nodes),
     }
@@ -98,7 +100,7 @@ def make_handler(engine):
                         "tier": row["node"].tier.value, "score": row["score"],
                         "components": row["components"]} for row in results])
                 return self.reply(200, asyncio.run(engine.verify_and_heal()))
-            except (ValueError, TypeError, MemoryPoisoningError) as exc:
+            except (ValueError, TypeError, MemoryPoisoningError, RuntimeError) as exc:
                 return self.reply(400, {"error": str(exc)})
 
     return Handler
@@ -107,7 +109,8 @@ def make_handler(engine):
 def serve(db_path: str | Path, port: int = 8765):
     db = Path(db_path).expanduser()
     db.parent.mkdir(parents=True, exist_ok=True)
-    engine = MnemosEngineV2(db_path=db)
+    engine = MnemosEngineV2(db_path=db, secret_key=os.environ.get(
+        "MNEMOS_SECRET_KEY", "mnemos-v2-sovereign-secret"))
     server = HTTPServer(("127.0.0.1", port), make_handler(engine))
     print(f"Mnemos Studio: http://127.0.0.1:{server.server_port}  |  DB: {db}", flush=True)
     try:

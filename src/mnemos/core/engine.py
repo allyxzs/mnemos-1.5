@@ -63,15 +63,23 @@ class MnemosEngineV2:
             return
         loaded_nodes = self.store.load_nodes()
         loaded_edges = self.store.load_edges()
-        for node in loaded_nodes.values():
-            self._nodes[node.id] = node
-            if node.tier == MemoryTier.WORKING:
-                self._working_queue.append(node.id)
-            if node.parent_hash and node.hmac_signature:
-                h = node.content_hash
+        self._nodes.update(loaded_nodes)
+        self._working_queue = [node.id for node in loaded_nodes.values()
+                               if node.tier == MemoryTier.WORKING]
+        entries = self.store.load_ledger_entries()
+        if entries:
+            for h, snapshot in entries:
                 self.ledger._chain.append(h)
-                self.ledger._snapshots[h] = node.model_copy(deep=True)
-
+                self.ledger._snapshots[h] = snapshot
+        else:
+            # One-time trust-on-first-use migration from the v1.5 schema.
+            for node in loaded_nodes.values():
+                if node.parent_hash and node.hmac_signature:
+                    h = node.content_hash
+                    self.ledger._chain.append(h)
+                    self.ledger._snapshots[h] = node.model_copy(deep=True)
+            if self.ledger.verify_integrity(loaded_nodes):
+                self.store.save_snapshot(self._nodes, loaded_edges, self.ledger.entries())
         for edge in loaded_edges:
             self.graph.adj[edge.source_id].append(edge)
             self.graph.reverse_adj[edge.target_id].append(edge)
@@ -140,6 +148,10 @@ class MnemosEngineV2:
         clean_content = CognitiveSanitizer.validate(content)
 
         async with self._lock:
+            if not self.ledger.verify_integrity(self._nodes):
+                self.ledger.heal_live_state(self._nodes)
+                if not self.ledger.verify_integrity(self._nodes):
+                    raise RuntimeError("Ledger integrity failure; memory is read-only")
             node_id = f"mem_{uuid.uuid4().hex[:12]}"
             embedding = self.embed(clean_content)
 
@@ -169,7 +181,7 @@ class MnemosEngineV2:
 
             if self.store:
                 all_edges = [e for edges in self.graph.adj.values() for e in edges]
-                self.store.save_snapshot(self._nodes, all_edges)
+                self.store.save_snapshot(self._nodes, all_edges, self.ledger.entries())
 
             return node
 
@@ -193,7 +205,9 @@ class MnemosEngineV2:
             if not self.ledger.verify_integrity(self._nodes):
                 healed, _ = self.ledger.heal_live_state(self._nodes)
                 if healed and self.store:
-                    self.store.save_snapshot(self._nodes, self._all_edges())
+                    self.store.save_snapshot(self._nodes, self._all_edges(), self.ledger.entries())
+                if not self.ledger.verify_integrity(self._nodes):
+                    raise RuntimeError("Ledger integrity failure; recall blocked")
             graph_boosts = self.graph.spreading_activation(seed_entities) if seed_entities else {}
             bm25_scores = self._compute_bm25_scores(query_tokens)
             ranked: List[Dict[str, Any]] = []
@@ -221,7 +235,7 @@ class MnemosEngineV2:
                 if node.access_count >= 4 and node.importance >= 0.75:
                     node.tier = MemoryTier.SEMANTIC
             if results and self.store:
-                self.store.save_snapshot(self._nodes, self._all_edges())
+                self.store.save_snapshot(self._nodes, self._all_edges(), self.ledger.entries())
             return results
 
     async def recall(
@@ -241,6 +255,8 @@ class MnemosEngineV2:
             intact_before = self.ledger.verify_integrity(self._nodes)
             healed_count, healed_ids = self.ledger.heal_live_state(self._nodes)
             intact_after = self.ledger.verify_integrity(self._nodes)
+            if healed_count and intact_after and self.store:
+                self.store.save_snapshot(self._nodes, self._all_edges(), self.ledger.entries())
             return {
                 "intact_before_healing": intact_before,
                 "healed_nodes_count": healed_count,
@@ -260,6 +276,8 @@ class MnemosEngineV2:
         merged_count = 0
 
         async with self._lock:
+            if not self.ledger.verify_integrity(self._nodes):
+                raise RuntimeError("Ledger integrity failure; consolidation blocked")
             node_ids = list(self._nodes.keys())
             to_delete = set()
 
@@ -301,7 +319,7 @@ class MnemosEngineV2:
 
             if self.store:
                 all_edges = [e for edges in self.graph.adj.values() for e in edges]
-                self.store.save_snapshot(self._nodes, all_edges)
+                self.store.save_snapshot(self._nodes, all_edges, self.ledger.entries())
 
             return {
                 "pruned_nodes": pruned_count,

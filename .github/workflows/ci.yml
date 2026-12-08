@@ -1,4 +1,4 @@
-name: Mnemos 1.5 CI
+name: Mnemos 3.0 CI
 
 on:
   push:
