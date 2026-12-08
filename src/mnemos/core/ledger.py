@@ -72,12 +72,49 @@ class MerkleMemoryLedger:
                 live.created_at = snap.created_at
                 live.parent_hash = snap.parent_hash
                 live.hmac_signature = snap.hmac_signature
+                live.tier = snap.tier
+                live.importance = snap.importance
                 healed_count += 1
                 healed_ids.append(live.id)
                 if live.id not in self.quarantined_ids:
                     self.quarantined_ids.append(live.id)
 
         return healed_count, healed_ids
+
+    def resign(self, node_id: str, live_nodes: Dict[str, MemoryNode]) -> bool:
+        """Reassina um nó após uma transição legítima de tier/importância.
+
+        O hash v2 cobre tier e importância, e o motor altera esses campos em
+        transições legítimas (evicção L1 -> L2, promoção para L3 e fusão na
+        consolidação). Reassinar reconstrói a cadeia a partir da entrada do
+        nó, mantendo o encadeamento de parent_hash e as assinaturas HMAC de
+        todas as entradas seguintes — sem isso, qualquer transição legítima
+        seria indistinguível de adulteração.
+        """
+        position = next(
+            (i for i, h in enumerate(self._chain)
+             if self._snapshots.get(h) and self._snapshots[h].id == node_id),
+            None,
+        )
+        if position is None or node_id not in live_nodes:
+            return False
+        self._snapshots[self._chain[position]] = live_nodes[node_id].model_copy(deep=True)
+        for i in range(position, len(self._chain)):
+            old_hash = self._chain[i]
+            snap = self._snapshots[old_hash]
+            if i > position:
+                snap.parent_hash = self._chain[i - 1]
+            new_hash = snap.content_hash
+            snap.hmac_signature = self.sign_hash(new_hash)
+            if new_hash != old_hash:
+                del self._snapshots[old_hash]
+                self._snapshots[new_hash] = snap
+            self._chain[i] = new_hash
+            live = live_nodes.get(snap.id)
+            if live is not None:
+                live.parent_hash = snap.parent_hash
+                live.hmac_signature = snap.hmac_signature
+        return True
 
     def compute_state_root(self) -> str:
         if not self._chain:
