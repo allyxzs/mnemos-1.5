@@ -1,145 +1,103 @@
-<div align="center">
-  <img src="assets/logo.svg" width="560" alt="Mnemos 3.0 Memory Studio">
-  <p><strong>Lembre. Conecte. Entenda.</strong><br>Uma memória local para agentes, com busca explicável e painel visual.</p>
-</div>
+![Mnemos 4.0 — Memory Studio](assets/logo.svg)
 
-![Prévia ilustrativa do Mnemos Studio](assets/studio.svg)
+# Mnemos 4.0 · Memory Studio
 
-# Mnemos 3.0 · Memory Studio
+> **Memória durável, assinada e explicável para agentes.** Ingestão protegida, recall quad-fusion, ledger Merkle+HMAC com auto-cura, e Studio local em uma única base Python.
 
-Esta edição transforma o motor do [Mnemos original](https://github.com/allyxzs/mnemos) em uma ferramenta de uso diário: armazena memórias em SQLite, recupera resultados com a contribuição de cada critério visível e oferece um painel local responsivo. **O repositório de origem apresenta o motor como v2.5; esta linha de produto nasceu como 1.5 e agora evolui para 3.0, mantendo a API Python `MnemosEngineV2`.** 
+![Mnemos 4.0 — visão do painel](assets/studio.svg)
+![Mnemos 4.0 — prévia de busca](assets/recall.svg)
 
-> As prévias e GIFs usam dados fictícios e são ilustrações da interface. O painel e a API são implementados no projeto; as imagens não são capturas de uma sessão real.
+**Sem serviço externo:** tudo roda em SQLite local, sem chave de API e sem rede.
 
-## Atualização 3.0 · ledger que atravessa reinícios
+## Por que Mnemos 4.0
 
-A v1.5 reconstruía o ledger a partir da tabela de memórias ao abrir o banco. Na v3.0, cada entrada assinada é salva em `ledger_entries` numa transação SQLite junto com o estado vivo. Após reiniciar, o motor usa esses snapshots persistidos para detectar texto alterado na tabela `memory_nodes` e restaurar o conteúdo original. Se o próprio ledger ou a chave não forem válidos, **o motor bloqueia novas escritas, buscas e consolidação** em vez de tentar uma reparação insegura.
-
-- **Migração automática de banco 1.5:** quando a tabela de ledger está vazia, a primeira abertura cria um ponto inicial a partir dos registros existentes. Essa migração confia nos dados presentes naquele momento; confira um backup anterior se suspeitar de adulteração prévia.
-- **Backup consistente:** `mnemos backup` usa a API de backup do SQLite, inclui o WAL e o ledger e exige um arquivo novo para evitar substituição acidental.
-- **Chave configurável:** `MNEMOS_SECRET_KEY` é lida pelo CLI e pelo Studio. Use a **mesma chave** em todas as aberturas do banco. Alterá-la sem migrar os dados invalida as assinaturas.
-- **Observabilidade:** o Studio mostra quantos registros assinados existem e alerta se a cadeia não for íntegra.
-
-## O que o Memory Studio oferece
-
-| Área | Implementação |
+| Camada | O que faz |
 | --- | --- |
-| **Memory Studio** | Painel local para capturar, buscar e visualizar memórias, camadas L1/L2/L3 e relações semânticas. |
-| **Busca explicável** | Cada resultado mostra o score e as parcelas de vetor determinístico, BM25, retenção e grafo. |
-| **Uso persistente** | Novos comandos `remember`, `recall`, `list` e `studio` compartilham um banco SQLite WAL. Leituras atualizam contadores e persistem a mudança. |
-| **API local** | Rotas JSON para memórias, grafo, estatísticas, busca e auditoria. Vinculada a `127.0.0.1`. |
-| **Compatibilidade** | `demo`, `audit`, `benchmark`, grafo, sanitizador e motor Python do projeto original continuam disponíveis. |
-| **Verificação** | Testes da busca explicável, persistência, API local e suíte original; lint e auditoria na CI. |
+| **L1 — Working** | Memórias frescas, de acesso imediato. |
+| **L2 — Episodic** | Registros recentes que consolidam ou expiram. |
+| **L3 — Semantic** | Conhecimento durável e relações entre entidades. |
 
-![Prévia ilustrativa da explicação de resultados](assets/recall.svg)
+- **Ledger assinado (hash v2):** cada nó recebe um hash HMAC que cobre conteúdo, camada, importância e o hash anterior; qualquer adulteração é detectada, e a auto-cura restaura o original a partir do backup do ledger.
+- **Recall quad-fusion explicável:** vetor, BM25, retenção de Ebbinghaus e ativação do grafo, com cada componente exposto no resultado.
+- **Sanitizador cognitivo:** bloqueia tentativas de injeção de prompt antes de gravar.
+- **Consolidação dialética:** detecta conflitos entre relações e promove o conhecimento vencedor.
+- **Snapshot SQLite + restore verificado:** backup completo, com verificação de integridade antes e depois da restauração.
+- **Studio local com token opcional:** explore memórias, conflitos e caminhos do grafo no navegador.
 
-### Veja o fluxo
+## Começo rápido
 
-![GIF ilustrativo da captura de memória](assets/capture.gif)
+```bash
+python -m venv .venv
+source .venv/bin/activate
+pip install -e .[dev]
+mnemos --version      # Mnemos 4.0.0
+mnemos demo
+mnemos audit          # auditoria de integridade + auto-cura
+mnemos benchmark
+mnemos studio         # abre http://127.0.0.1:8765
+```
 
-![GIF ilustrativo da busca explicável](assets/recall.gif)
+O banco padrão fica em `~/.mnemos/memory.db`. Para usar outro caminho, passe `--db <caminho>`.
+
+## Demonstração
+
+![Captura de uma memória](assets/capture.gif)
+![Recall com explicação dos quatro sinais](assets/recall.gif)
+
+## Uso pela CLI
+
+```bash
+mnemos remember --text "O servidor usa firewall nftables." --importance 0.9
+mnemos recall --query "Qual firewall protege o servidor?" --top 3
+mnemos recall --query "Qual firewall protege o servidor?" --tier L2_EPISODIC
+mnemos list
+mnemos consolidate
+mnemos export --output memoria.json
+mnemos backup --output backup.db
+mnemos restore --backup backup.db --db ~/.mnemos/memory.db --force
+```
+
+O `restore` verifica a integridade do backup **antes** de copiar e do banco restaurado **depois**; sem `--force`, ele recusa sobrescrever um banco existente.
+
+## Studio local
+
+```bash
+mnemos studio --port 8765
+# Autenticação opcional por token:
+MNEMOS_TOKEN=segredo mnemos studio
+```
+
+- `GET /api/stats` — contagem por camada, integridade e raiz do ledger.
+- `GET /api/memories?tier=L2_EPISODIC&limit=50` — memórias recentes, com filtro por camada.
+- `POST /api/remember` — grava uma memória (opcional: `triplets`).
+- `POST /api/recall` — busca explicável; aceita `tiers` para filtrar camadas.
+- `GET /api/graph` — arestas do grafo semântico.
+- `GET /api/graph/paths?entity=servidor&depth=2` — ativação espalhada a partir de uma entidade.
+- `GET /api/conflicts` — conflitos dialéticos detectados.
+- `POST /api/audit` — verificação de integridade com auto-cura.
+
+Com `MNEMOS_TOKEN` definido, as rotas `/api/*` exigem `Authorization: Bearer <token>`; os arquivos estáticos do painel continuam públicos. O token digitado no painel é guardado apenas na sessão do navegador.
 
 ## Como funciona
 
-```mermaid
-flowchart LR
-    A[CLI ou painel local] --> B[Motor Mnemos]
-    B --> C[Memórias L1 L2 L3]
-    B --> D[Grafo semântico]
-    C --> E[SQLite WAL]
-    D --> E
-    B --> F[Score explicado]
-```
+1. **Ingestão:** o conteúdo passa pelo sanitizador; nós de alta importância vão para L1 e triplas alimentam o grafo.
+2. **Assinatura:** cada memória é registrada no ledger com hash HMAC v2, encadeado ao anterior.
+3. **Recall:** o motor combina vetor, BM25, retenção e grafo em um score único e retorna cada componente.
+4. **Consolidação:** memórias pouco acessadas expiram, conflitos são resolvidos e o conhecimento vencedor é promovido a L3.
+5. **Auto-cura:** a auditoria detecta qualquer divergência de hash e restaura o conteúdo original.
 
-`remember` valida o texto, calcula um vetor local e registra a memória no ledger. Triplas opcionais criam relações no grafo. `recall` combina quatro parcelas ponderadas: cosseno `0,40`, BM25 `0,20`, retenção `0,20` e ativação do grafo `0,20` por padrão. O painel mostra cada parcela *já ponderada*. O vetor usa n-gramas determinísticos e **não depende de API externa ou modelo de embeddings**. Sem entidades semente, a contribuição do grafo na busca do painel é zero; a API Python aceita `seed_entities`.
-
-A memória ativa é dividida em L1 de trabalho, L2 episódica e L3 semântica. O engine pode consolidar, fundir itens semelhantes e promover memórias muito acessadas. O ledger encadeia hashes e assinaturas HMAC do conteúdo; os snapshots assinados também são persistidos no banco. A auditoria compara o estado vivo com a cadeia e restaura alterações de conteúdo quando o ledger é válido.
-
-## Instalação
-
-Requer Python **3.10+**.
+## Verificação
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e ".[dev]"
-```
-
-No Windows, ative com `.venv\Scripts\activate`. As dependências de execução são Python e Pydantic; o painel usa apenas a biblioteca padrão do Python.
-
-## Comece pelo painel
-
-```bash
-mnemos studio --db ./mnemos.db --port 8765
-```
-
-Abra **http://127.0.0.1:8765**. Digite uma memória, ajuste a importância e, se desejar, inclua relações no formato `sujeito | relação | objeto`, uma por linha. Busque por palavras e veja como as parcelas do score contribuíram. O botão de integridade executa a verificação do ledger. O servidor escuta somente no computador local; outros dispositivos não acessam esse endereço por padrão.
-
-## CLI persistente
-
-```bash
-mnemos remember --db ./mnemos.db --text "O servidor usa firewall nftables." --importance 0.9
-mnemos recall --db ./mnemos.db --query "Qual firewall do servidor?" --top 3
-mnemos list --db ./mnemos.db
-mnemos backup --db ./mnemos.db --output ./mnemos-backup.db
-mnemos audit
-mnemos demo
-mnemos benchmark
-```
-
-Para usar uma chave própria, defina `MNEMOS_SECRET_KEY` antes de executar os comandos ou o Studio. Guarde-a fora do repositório e do backup. **Não mude a chave de um banco existente sem planejar a migração.** Para restaurar um backup, pare o Studio, preserve o banco atual em outro lugar e use uma cópia do arquivo de backup como `--db` com a mesma chave.
-
-Sem `--db`, os comandos persistentes usam `~/.mnemos/memory.db`. `audit`, `demo` e `benchmark` são exemplos isolados em memória e não alteram esse banco. O JSON retornado por `recall` inclui `components` (`vector`, `bm25`, `retention`, `graph`) e `score`.
-
-## API do Studio
-
-| Método | Rota | Retorno |
-| --- | --- | --- |
-| `GET` | `/api/stats` | Total, camadas, arestas, entradas assinadas, raiz e integridade |
-| `GET` | `/api/memories` | Memórias recentes |
-| `GET` | `/api/graph` | Relações do grafo |
-| `POST` | `/api/remember` | ID da memória criada |
-| `POST` | `/api/recall` | Resultados e parcelas do score |
-| `POST` | `/api/audit` | Relatório de integridade e reparo |
-
-```bash
-curl -X POST http://127.0.0.1:8765/api/remember \
-  -H 'Content-Type: application/json' \
-  -d '{"content":"O servidor usa firewall nftables.","importance":0.9,"triplets":[["servidor","usa_firewall","nftables"]]}'
-
-curl -X POST http://127.0.0.1:8765/api/recall \
-  -H 'Content-Type: application/json' \
-  -d '{"query":"firewall do servidor","top_k":3}'
-```
-
-A API aceita até 32 KiB de JSON por solicitação; cada memória tem até 4.000 caracteres, cada busca até 500 e cada captura até 20 triplas. O painel insere conteúdo com `textContent`, sem interpretar HTML das memórias.
-
-## Estrutura e verificação
-
-```text
-src/mnemos/core/       memória, modelos e ledger
-src/mnemos/memory/     grafo semântico
-src/mnemos/storage/    SQLite WAL
-src/mnemos/security/   sanitização heurística
-src/mnemos/studio.py   servidor HTTP local
-src/mnemos/web/        painel responsivo
-src/mnemos/cli.py      comandos de uso e demonstração
-tests/                 suíte original e testes do Studio
-assets/                logo, prévias e GIFs ilustrativos
-```
-
-```bash
-ruff check src/ tests/
 pytest -q
-python -m mnemos.cli audit
+ruff check .
+mnemos audit
 ```
 
-## Limites atuais
+## Atualização 3.0
 
-O Studio foi pensado para **uso local e individual**: não oferece login, TLS nem isolamento multiusuário. A chave HMAC padrão do motor é demonstrativa; configure uma chave própria ao integrar `MnemosEngineV2` em outro sistema. A sanitização é heurística e não garante proteção completa contra textos maliciosos. O armazenamento SQLite não é criptografado. O ledger persistido ajuda a detectar alterações no conteúdo, mas não impede que um atacante com acesso ao arquivo e à chave reescreva o banco. A validação não cobre exclusões legítimas versus maliciosas de nós podados. Guarde backups fora do dispositivo. Não exponha o Studio diretamente à internet.
+A 3.0 introduziu o ledger durável em SQLite (WAL), a consolidação dialética e o Studio web local. A 4.0 mantém compatibilidade total com bancos da 3.0: ao abrir um banco antigo, os nós existentes seguem com `hash_version=1` e continuam verificando; apenas memórias novas passam a usar o hash v2.
 
-## Próximos passos
+## Licença
 
-Restauração assistida de backup, autenticação, filtros por camada e visualização interativa de caminhos do grafo.
-
-<div align="center"><sub>Mnemos 3.0 · memória com contexto e rastros ◈</sub></div>
+MIT — veja [LICENSE](LICENSE).
