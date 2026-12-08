@@ -32,11 +32,12 @@ def tokenize(text: str) -> List[str]:
 
 class MnemosEngineV2:
     """
-    Orquestrador Cognitivo Mnemos v2.5:
+    Orquestrador Cognitivo Mnemos v4.0:
     - Camadas L1 (Working), L2 (Episodic Ebbinghaus), L3 (Semantic Knowledge Graph)
     - Quad-Fusion Recall (Vector + Okapi BM25 + Ebbinghaus + Graph Spreading Activation)
     - Auditoria Merkle-DAG + HMAC-SHA256 com Auto-Cura (Self-Healing)
     - Persistência e Hidratação Transacional SQLite WAL
+    - Hash v2 do ledger: o conteúdo assinado cobre também camada e importância
     """
 
     def __init__(
@@ -162,6 +163,7 @@ class MnemosEngineV2:
                 embedding=embedding,
                 importance=importance,
                 metadata=metadata or {},
+                hash_version=2,
             )
 
             tx_hash = self.ledger.append(node)
@@ -178,6 +180,8 @@ class MnemosEngineV2:
                 evicted_id = self._working_queue.pop(0)
                 if evicted_id in self._nodes:
                     self._nodes[evicted_id].tier = MemoryTier.EPISODIC
+                    # A evicção muda o tier assinado pelo hash v2: reassina.
+                    self.ledger.resign(evicted_id, self._nodes)
 
             if self.store:
                 all_edges = [e for edges in self.graph.adj.values() for e in edges]
@@ -194,6 +198,7 @@ class MnemosEngineV2:
         delta_bm25: float = 0.20,
         beta_retention: float = 0.20,
         gamma_graph: float = 0.20,
+        tiers: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Return ranked nodes with the four weighted scoring components."""
         if not query.strip() or top_k < 1:
@@ -212,6 +217,8 @@ class MnemosEngineV2:
             bm25_scores = self._compute_bm25_scores(query_tokens)
             ranked: List[Dict[str, Any]] = []
             for node in self._nodes.values():
+                if tiers is not None and node.tier.value not in tiers:
+                    continue
                 sim = max(0.0, cosine_similarity(query_vec, node.embedding))
                 bm25 = bm25_scores.get(node.id, 0.0)
                 retention = node.retention_score(current_time=now)
@@ -234,6 +241,8 @@ class MnemosEngineV2:
                 node.last_accessed = now
                 if node.access_count >= 4 and node.importance >= 0.75:
                     node.tier = MemoryTier.SEMANTIC
+                    # A promoção muda o tier assinado pelo hash v2: reassina.
+                    self.ledger.resign(node.id, self._nodes)
             if results and self.store:
                 self.store.save_snapshot(self._nodes, self._all_edges(), self.ledger.entries())
             return results
@@ -242,9 +251,11 @@ class MnemosEngineV2:
         self, query: str, top_k: int = 5, seed_entities: Optional[List[str]] = None,
         alpha_vector: float = 0.40, delta_bm25: float = 0.20,
         beta_retention: float = 0.20, gamma_graph: float = 0.20,
+        tiers: Optional[List[str]] = None,
     ) -> List[Tuple[MemoryNode, float]]:
         details = await self.recall_details(query, top_k, seed_entities, alpha_vector,
-                                            delta_bm25, beta_retention, gamma_graph)
+                                            delta_bm25, beta_retention, gamma_graph,
+                                            tiers=tiers)
         return [(row["node"], row["score"]) for row in details]
 
     def _all_edges(self):
@@ -309,6 +320,8 @@ class MnemosEngineV2:
                         node_a.importance = min(
                             1.0, max(node_a.importance, node_b.importance) + 0.05
                         )
+                        # A fusão muda a importância assinada pelo hash v2: reassina.
+                        self.ledger.resign(node_a.id, self._nodes)
                         to_delete.add(id_b)
                         merged_count += 1
 
