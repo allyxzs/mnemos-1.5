@@ -34,10 +34,17 @@ class SQLiteMemoryStore:
                     last_accessed REAL NOT NULL,
                     metadata_json TEXT NOT NULL,
                     parent_hash TEXT,
-                    hmac_signature TEXT
+                    hmac_signature TEXT,
+                    hash_version INTEGER NOT NULL DEFAULT 1
                 )
                 """
             )
+            columns = [row[1] for row in conn.execute(
+                "PRAGMA table_info(memory_nodes)").fetchall()]
+            if "hash_version" not in columns:
+                conn.execute(
+                    "ALTER TABLE memory_nodes ADD COLUMN hash_version INTEGER NOT NULL DEFAULT 1"
+                )
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS semantic_edges (
@@ -58,6 +65,21 @@ class SQLiteMemoryStore:
                     snapshot_json TEXT NOT NULL
                 )"""
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS mnemos_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO mnemos_meta (key, value) VALUES ('schema_version', '4')"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_memory_nodes_created_at "
+                "ON memory_nodes(created_at)"
+            )
 
     def save_snapshot(
         self, nodes: Dict[str, MemoryNode], edges: List[SemanticEdge],
@@ -66,6 +88,7 @@ class SQLiteMemoryStore:
         with self._get_conn() as conn:
             conn.execute("DELETE FROM memory_nodes")
             conn.execute("DELETE FROM semantic_edges")
+            conn.execute("DELETE FROM ledger_entries")
 
             for node in nodes.values():
                 conn.execute(
@@ -73,8 +96,8 @@ class SQLiteMemoryStore:
                     INSERT INTO memory_nodes (
                         id, content, tier, embedding_json, importance,
                         access_count, created_at, last_accessed, metadata_json,
-                        parent_hash, hmac_signature
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        parent_hash, hmac_signature, hash_version
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         node.id,
@@ -88,6 +111,7 @@ class SQLiteMemoryStore:
                         json.dumps(node.metadata),
                         node.parent_hash,
                         node.hmac_signature,
+                        node.hash_version,
                     ),
                 )
 
@@ -112,7 +136,7 @@ class SQLiteMemoryStore:
             if ledger_entries is not None:
                 for position, (content_hash, node) in enumerate(ledger_entries):
                     conn.execute(
-                        "INSERT OR IGNORE INTO ledger_entries (position, content_hash, snapshot_json) VALUES (?, ?, ?)",
+                        "INSERT INTO ledger_entries (position, content_hash, snapshot_json) VALUES (?, ?, ?)",
                         (position, content_hash, node.model_dump_json()),
                     )
 
@@ -140,7 +164,11 @@ class SQLiteMemoryStore:
     def load_nodes(self) -> Dict[str, MemoryNode]:
         nodes: Dict[str, MemoryNode] = {}
         with self._get_conn() as conn:
-            cursor = conn.execute("SELECT * FROM memory_nodes ORDER BY created_at ASC")
+            cursor = conn.execute(
+                "SELECT id, content, tier, embedding_json, importance, access_count,"
+                " created_at, last_accessed, metadata_json, parent_hash, hmac_signature,"
+                " hash_version FROM memory_nodes ORDER BY created_at ASC"
+            )
             for row in cursor.fetchall():
                 node = MemoryNode(
                     id=row[0],
@@ -154,6 +182,7 @@ class SQLiteMemoryStore:
                     metadata=json.loads(row[8]),
                     parent_hash=row[9],
                     hmac_signature=row[10],
+                    hash_version=row[11],
                 )
                 nodes[node.id] = node
         return nodes
