@@ -14,7 +14,7 @@ def frame(title):
     image = Image.new("RGB", (820, 430), "#1d192b")
     draw = ImageDraw.Draw(image)
     draw.rounded_rectangle((22, 22, 798, 406), 22, fill="#332a48")
-    draw.text((53, 54), "◈  MNEMOS 3.0  /  MEMORY STUDIO", fill="#c9a9e9", font=font(17))
+    draw.text((53, 54), "◈  MNEMOS 4.0  /  MEMORY STUDIO", fill="#c9a9e9", font=font(17))
     draw.text((53, 103), title, fill="#fff", font=font(29))
     return image, draw
 
