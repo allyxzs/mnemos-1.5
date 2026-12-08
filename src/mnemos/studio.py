@@ -4,6 +4,7 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from mnemos.core.engine import MnemosEngineV2
 from mnemos.security.sanitizer import MemoryPoisoningError
@@ -14,6 +15,7 @@ ASSETS = {
     "/app.css": ("app.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
 }
+VALID_TIERS = ("L1_WORKING", "L2_EPISODIC", "L3_SEMANTIC")
 
 
 def snapshot(engine):
@@ -26,6 +28,7 @@ def snapshot(engine):
         "signed_entries": len(engine.ledger._chain),
         "root": engine.ledger.compute_state_root(),
         "integrity": engine.ledger.verify_integrity(engine._nodes),
+        "conflicts": len(engine.graph.conflicts),
     }
 
 
@@ -40,20 +43,60 @@ def make_handler(engine):
             self.end_headers()
             self.wfile.write(body)
 
+        def _token_missing(self) -> bool:
+            token = os.environ.get("MNEMOS_TOKEN")
+            if not token:
+                return False
+            return self.headers.get("Authorization") != f"Bearer {token}"
+
         def do_GET(self):
-            if self.path == "/api/stats":
-                return self.reply(200, snapshot(engine))
-            if self.path == "/api/memories":
-                nodes = sorted(engine._nodes.values(), key=lambda n: n.created_at, reverse=True)
-                return self.reply(200, [{"id": n.id, "content": n.content,
-                    "tier": n.tier.value, "importance": n.importance,
-                    "access_count": n.access_count, "created_at": n.created_at}
-                    for n in nodes])
-            if self.path == "/api/graph":
-                return self.reply(200, [{"source": edge.source_id, "relation": edge.relation,
-                    "target": edge.target_id, "weight": edge.weight}
-                    for edges in engine.graph.adj.values() for edge in edges])
-            asset = ASSETS.get(self.path)
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path.startswith("/api/"):
+                if self._token_missing():
+                    return self.reply(401, {"error": "token necessário"})
+                if path == "/api/stats":
+                    return self.reply(200, snapshot(engine))
+                if path == "/api/memories":
+                    query = parse_qs(parsed.query)
+                    tier = query.get("tier", [None])[0]
+                    if tier is not None and tier not in VALID_TIERS:
+                        return self.reply(400, {"error": "camada inválida"})
+                    try:
+                        limit = int(query.get("limit", ["50"])[0])
+                    except (TypeError, ValueError):
+                        return self.reply(400, {"error": "limit inválido"})
+                    limit = max(1, min(limit, 200))
+                    nodes = sorted(engine._nodes.values(),
+                                   key=lambda n: n.created_at, reverse=True)
+                    if tier is not None:
+                        nodes = [n for n in nodes if n.tier.value == tier]
+                    return self.reply(200, [{"id": n.id, "content": n.content,
+                        "tier": n.tier.value, "importance": n.importance,
+                        "access_count": n.access_count, "created_at": n.created_at}
+                        for n in nodes[:limit]])
+                if path == "/api/graph":
+                    return self.reply(200, [{"source": edge.source_id, "relation": edge.relation,
+                        "target": edge.target_id, "weight": edge.weight}
+                        for edges in engine.graph.adj.values() for edge in edges])
+                if path == "/api/graph/paths":
+                    query = parse_qs(parsed.query)
+                    entity = query.get("entity", [None])[0]
+                    if not entity:
+                        return self.reply(400, {"error": "entity é obrigatório"})
+                    try:
+                        depth = int(query.get("depth", ["2"])[0])
+                    except (TypeError, ValueError):
+                        return self.reply(400, {"error": "depth inválido"})
+                    if not 1 <= depth <= 3:
+                        return self.reply(400, {"error": "depth deve estar entre 1 e 3"})
+                    activation = engine.graph.spreading_activation([entity], depth=depth)
+                    return self.reply(200, {"entity": entity, "activation": activation})
+                if path == "/api/conflicts":
+                    return self.reply(200, [c.model_dump(mode="json")
+                                            for c in engine.graph.conflicts])
+                return self.reply(404, {"error": "Rota desconhecida"})
+            asset = ASSETS.get(path)
             if asset:
                 body = (WEB / asset[0]).read_bytes()
                 self.send_response(200)
@@ -66,7 +109,12 @@ def make_handler(engine):
         def do_POST(self):
             if self.path not in ("/api/remember", "/api/recall", "/api/audit"):
                 return self.reply(404, {"error": "Rota desconhecida"})
-            size = int(self.headers.get("Content-Length", "0"))
+            if self._token_missing():
+                return self.reply(401, {"error": "token necessário"})
+            try:
+                size = int(self.headers.get("Content-Length", "0"))
+            except (TypeError, ValueError):
+                return self.reply(400, {"error": "Content-Length inválido"})
             if size < 2 or size > 32768 or "application/json" not in self.headers.get("Content-Type", ""):
                 return self.reply(400, {"error": "JSON inválido ou muito grande"})
             try:
@@ -95,7 +143,12 @@ def make_handler(engine):
                     top_k = data.get("top_k", 5)
                     if not isinstance(query, str) or len(query) > 500 or isinstance(top_k, bool) or not isinstance(top_k, int) or not 1 <= top_k <= 50:
                         raise ValueError("Consulta ou limite inválido")
-                    results = asyncio.run(engine.recall_details(query, top_k=top_k))
+                    tiers = data.get("tiers")
+                    if tiers is not None:
+                        if not isinstance(tiers, list) or not tiers or any(
+                                not isinstance(t, str) or t not in VALID_TIERS for t in tiers):
+                            raise ValueError("tiers deve listar L1_WORKING, L2_EPISODIC e/ou L3_SEMANTIC")
+                    results = asyncio.run(engine.recall_details(query, top_k=top_k, tiers=tiers))
                     return self.reply(200, [{"id": row["node"].id, "content": row["node"].content,
                         "tier": row["node"].tier.value, "score": row["score"],
                         "components": row["components"]} for row in results])
