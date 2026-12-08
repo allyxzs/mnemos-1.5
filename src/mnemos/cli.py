@@ -2,17 +2,20 @@ import argparse
 import asyncio
 import json
 import os
+import shutil
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
+from mnemos import __version__
 from mnemos.core.engine import MnemosEngineV2
 from mnemos.security.sanitizer import MemoryPoisoningError
 
 
 async def run_demo() -> None:
     print("=====================================================================")
-    print("   MNEMOS v2.5 - SOVEREIGN HYPER-COGNITIVE & SELF-HEALING ENGINE     ")
+    print("   MNEMOS v4.0 - SOVEREIGN HYPER-COGNITIVE & SELF-HEALING ENGINE     ")
     print("=====================================================================\n")
 
     engine = MnemosEngineV2(working_memory_limit=3)
@@ -66,7 +69,7 @@ async def run_demo() -> None:
 
 async def run_audit() -> None:
     engine = MnemosEngineV2(working_memory_limit=2)
-    n1 = await engine.remember("Auditoria criptográfica de CI do Mnemos v2.5.", importance=0.9)
+    n1 = await engine.remember("Auditoria criptográfica de CI do Mnemos v4.0.", importance=0.9)
     await engine.remember(
         "Verificação de grafo semântico e cadeia Merkle.",
         importance=0.85,
@@ -110,11 +113,68 @@ async def run_benchmark() -> None:
     )
 
 
+def run_restore(backup: str, target: str, force: bool) -> None:
+    backup_path = Path(backup).expanduser()
+    if not backup_path.is_file():
+        print(json.dumps({"error": "backup não encontrado", "backup": str(backup_path)},
+                         ensure_ascii=False))
+        sys.exit(1)
+    secret = os.environ.get("MNEMOS_SECRET_KEY", "mnemos-v2-sovereign-secret")
+    source = MnemosEngineV2(db_path=backup_path, secret_key=secret)
+    if not source.ledger.verify_integrity(source._nodes):
+        print(json.dumps({"error": "integridade do backup comprometida; restauração recusada"},
+                         ensure_ascii=False))
+        sys.exit(1)
+    target_path = Path(target).expanduser()
+    if target_path.exists() and not force:
+        print(json.dumps({"error": "alvo já existe; use --force para sobrescrever",
+                          "target": str(target_path)}, ensure_ascii=False))
+        sys.exit(1)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    if force:
+        # Irmãos WAL de um banco anterior não podem vazar para o restaurado.
+        for suffix in ("-wal", "-shm"):
+            Path(str(target_path) + suffix).unlink(missing_ok=True)
+    shutil.copyfile(backup_path, target_path)
+    for suffix in ("-wal", "-shm"):
+        sibling = Path(str(backup_path) + suffix)
+        if sibling.exists():
+            shutil.copyfile(sibling, Path(str(target_path) + suffix))
+    restored = MnemosEngineV2(db_path=target_path, secret_key=secret)
+    integrity = restored.ledger.verify_integrity(restored._nodes)
+    if not integrity:
+        print(json.dumps({"error": "integridade comprometida após a restauração"},
+                         ensure_ascii=False))
+        sys.exit(1)
+    print(json.dumps({"restored_to": str(target_path), "nodes": len(restored._nodes),
+                      "integrity": integrity}, ensure_ascii=False))
+
+
+def run_export(engine: MnemosEngineV2, output: str) -> None:
+    out = Path(output).expanduser()
+    if out.exists():
+        print(json.dumps({"error": "arquivo de saída já existe", "output": str(out)},
+                         ensure_ascii=False))
+        sys.exit(1)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 4,
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "nodes": [node.model_dump(mode="json") for node in engine._nodes.values()],
+        "edges": [edge.model_dump(mode="json") for edge in engine._all_edges()],
+    }
+    out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps({"exported_to": str(out), "nodes": len(payload["nodes"]),
+                      "edges": len(payload["edges"])}, ensure_ascii=False))
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Mnemos 3.0 Memory Studio")
+    parser = argparse.ArgumentParser(description="Mnemos 4.0 Memory Studio")
+    parser.add_argument("--version", action="version", version=f"Mnemos {__version__}")
     parser.add_argument(
         "command",
-        choices=["demo", "audit", "benchmark", "studio", "remember", "recall", "list", "backup"],
+        choices=["demo", "audit", "benchmark", "studio", "remember", "recall", "list",
+                 "backup", "consolidate", "restore", "export"],
         nargs="?",
         default="demo",
         help="Comando a ser executado (demo | audit | benchmark)",
@@ -126,6 +186,12 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=5)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--output", help="Novo arquivo SQLite para backup")
+    parser.add_argument("--backup", help="Arquivo de backup SQLite para restore")
+    parser.add_argument("--tier",
+                        help="Camadas para filtrar o recall, separadas por vírgula "
+                             "(L1_WORKING,L2_EPISODIC,L3_SEMANTIC)")
+    parser.add_argument("--force", action="store_true",
+                        help="Sobrescreve o alvo em restore")
     args = parser.parse_args()
     if args.command == "demo":
         asyncio.run(run_demo())
@@ -137,6 +203,10 @@ def main() -> None:
         from mnemos.studio import serve
 
         serve(args.db, args.port)
+    elif args.command == "restore":
+        if not args.backup:
+            parser.error("restore exige --backup")
+        run_restore(args.backup, args.db, args.force)
     else:
         db = Path(args.db).expanduser()
         db.parent.mkdir(parents=True, exist_ok=True)
@@ -150,7 +220,13 @@ def main() -> None:
         elif args.command == "recall":
             if not args.query:
                 parser.error("recall exige --query")
-            rows = asyncio.run(engine.recall_details(args.query, top_k=args.top))
+            tiers = None
+            if args.tier:
+                tiers = [t.strip() for t in args.tier.split(",") if t.strip()]
+                valid = {"L1_WORKING", "L2_EPISODIC", "L3_SEMANTIC"}
+                if not tiers or any(t not in valid for t in tiers):
+                    parser.error("--tier aceita apenas L1_WORKING, L2_EPISODIC e L3_SEMANTIC")
+            rows = asyncio.run(engine.recall_details(args.query, top_k=args.top, tiers=tiers))
             print(json.dumps([{"id": row["node"].id, "content": row["node"].content,
                 "score": row["score"], "components": row["components"]} for row in rows],
                 ensure_ascii=False, indent=2))
@@ -163,6 +239,13 @@ def main() -> None:
             if not engine.ledger.verify_integrity(engine._nodes):
                 parser.error("integridade comprometida; execute auditoria antes do backup")
             print(engine.store.backup_to(args.output))
+        elif args.command == "consolidate":
+            report = asyncio.run(engine.consolidate_and_prune())
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+        elif args.command == "export":
+            if not args.output:
+                parser.error("export exige --output")
+            run_export(engine, args.output)
 
 
 if __name__ == "__main__":
